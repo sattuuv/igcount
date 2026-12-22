@@ -2,20 +2,25 @@ const { Client, GatewayIntentBits, SlashCommandBuilder, EmbedBuilder, Attachment
 const { ApifyClient } = require('apify-client');
 const ExcelJS = require('exceljs');
 const express = require('express');
+const { loadState, initState, scheduleSave, flushState, PersistedMap } = require('./state');
 
 // Initialize Express app for Koyeb health checks
 const app = express();
 const PORT = process.env.PORT || 8000;
 
-// Cache management system
+// Cache management system. Durable entries are PersistedMaps backed by a
+// JSON state file (see state.js) so restarts don't lose pending
+// verifications, ticket channels, leaderboard messages or progress settings.
+// urlCache / viewUpdateQueue stay in-memory: they are short-lived caches.
+const persisted = loadState();
 const botCache = {
-    channelCounts: new Map(),
-    progressSettings: null,
-    lastUpdate: null,
+    channelCounts: new PersistedMap(persisted.channelCounts || []),
+    progressSettings: persisted.progressSettings || null,
+    lastUpdate: persisted.lastUpdate || null,
     urlCache: new Map(),
-    leaderboardMessages: new Map(),
-    verifiedAccounts: new Map(), // Cache verified accounts
-    userChannels: new Map(), // Cache user ticket channels
+    leaderboardMessages: new PersistedMap(persisted.leaderboardMessages || []),
+    verifiedAccounts: new PersistedMap(persisted.verifiedAccounts || []),
+    userChannels: new PersistedMap(persisted.userChannels || []),
     viewUpdateQueue: [], // Queue for automated view updates
     lastViewUpdate: null,
     clear: function() {
@@ -28,6 +33,7 @@ const botCache = {
         this.userChannels.clear();
         this.viewUpdateQueue = [];
         this.lastViewUpdate = null;
+        scheduleSave();
         console.log('🗑️ Bot cache cleared completely');
     },
     getMemoryUsage: function() {
@@ -42,6 +48,15 @@ const botCache = {
         };
     }
 };
+
+initState(() => ({
+    channelCounts: [...botCache.channelCounts.entries()],
+    progressSettings: botCache.progressSettings,
+    lastUpdate: botCache.lastUpdate,
+    leaderboardMessages: [...botCache.leaderboardMessages.entries()],
+    verifiedAccounts: [...botCache.verifiedAccounts.entries()],
+    userChannels: [...botCache.userChannels.entries()],
+}));
 
 // Initialize Discord client
 let client;
@@ -937,6 +952,7 @@ const parseViewsFromChannel = async (channel, useCache = true) => {
             botCache.channelCounts.set(channel, views);
         });
         botCache.lastUpdate = Date.now();
+        scheduleSave();
         console.log('📦 Cache updated with fresh data');
 
     } catch (error) {
@@ -980,6 +996,7 @@ const updateProgressVoiceChannel = async (guild, campaignName, currentViews, tar
             target: targetViews,
             channelId: progressChannel.id
         };
+        scheduleSave();
 
         return progressChannel;
     } catch (error) {
@@ -1025,6 +1042,7 @@ const getProgressSettings = async (guild, useCache = true) => {
                 };
 
                 botCache.progressSettings = settings;
+                scheduleSave();
                 return settings;
             }
         }
@@ -2042,14 +2060,14 @@ process.on('uncaughtException', error => {
 // Graceful shutdown
 process.on('SIGTERM', () => {
     console.log('📴 Received SIGTERM, shutting down gracefully...');
-    botCache.clear();
+    flushState();
     client?.destroy();
     process.exit(0);
 });
 
 process.on('SIGINT', () => {
     console.log('📴 Received SIGINT, shutting down gracefully...');
-    botCache.clear();
+    flushState();
     client?.destroy();
     process.exit(0);
 });
