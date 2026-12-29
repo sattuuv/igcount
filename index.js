@@ -385,7 +385,9 @@ const checkDuplicateAccount = async (guild, username) => {
                 const messages = await channel.messages.fetch({ limit: 100 });
                 
                 for (const message of messages.values()) {
-                    if (message.content.includes(`@${username}`) || message.content.includes(username)) {
+                    const escUser = username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const exactAccount = new RegExp(`(?:@|instagram\\.com/)${escUser}(?![\\w.])`, 'i');
+                    if (exactAccount.test(message.content)) {
                         // Found duplicate
                         const userId = channel.name.replace('ticket-', '');
                         const user = await client.users.fetch(userId).catch(() => null);
@@ -1282,7 +1284,7 @@ client.on('interactionCreate', async interaction => {
 
 // Individual command handlers
 const handleVerify = async (interaction) => {
-    const username = interaction.options.getString('username').replace('@', '');
+    const username = interaction.options.getString('username').trim().replace(/^@/, '').toLowerCase();
     
     await interaction.deferReply({ ephemeral: true });
     
